@@ -306,29 +306,27 @@ Examples:
 	};
 */
 
-#ifndef EF_NO_DEFER
-#ifdef EF_LSP
-#define ef_defer while(0)
-#elifdef __GNUC__
-#ifdef __clang__
-#define EF_CALL_DEFER
-void ef_call_defer(void (^*blk)(void));
+// clang-format off
+#if EF_NO_DEFER
+#elif EF_LSP
+	#define ef_defer while(0)
+#elif __clang__
+	void ef_call_defer(void (^*blk)(void));
 
-#define ef_defer               \
-	__attribute__((            \
-		cleanup(ef_call_defer) \
-	)) void (^ef_concat(_ef_defer, __LINE__))(void) = ^
-#else // __clang__
-#define ef_defer ef_defer1(ef_concat(_ef_defer, __LINE__))
-#define ef_defer1(f)                  \
-	__extension__ auto void f(void*); \
-	ef_cleanup(f);                    \
-	__extension__ void f(void*)
-#endif // __clang__
-#else  // __GNUC__
-#error "ef_defer: unsupported compiler; need gcc or clang!"
-#endif // __GNUC__
-#endif // !EF_NO_DEFER
+	#define ef_defer               \
+		__attribute__((            \
+			cleanup(ef_call_defer) \
+		)) void (^ef_concat(_ef_defer, __LINE__))(void) = ^
+#elif __GNUC__
+	#define ef_defer ef_defer1(ef_concat(_ef_defer, __LINE__))
+	#define ef_defer1(f)                  \
+		__extension__ auto void f(void*); \
+		ef_cleanup(f);                    \
+		__extension__ void f(void*)
+#else
+	#error "ef_defer: unsupported compiler; need gcc or clang!"
+#endif
+// clang-format on
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -960,7 +958,7 @@ void _ef_fclose(FILE** val) {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-#ifdef EF_CALL_DEFER
+#if __clang__
 void ef_call_defer(void (^*blk)(void)) {
 	(*blk)();
 }

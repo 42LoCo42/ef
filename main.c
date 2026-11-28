@@ -1,10 +1,5 @@
 #include "ef.c"
 
-#include <stdarg.h>
-#include <unistd.h>
-
-#define quote(x) #x
-
 int main(int argc, char** argv) {
 	ef_flag_bool(bval, false, "example bool flag", 'b', "bool");
 	ef_flag_int(ival, -42, "example int flag", 0, "int", "integer");
