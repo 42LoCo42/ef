@@ -34,6 +34,13 @@
 
           mesonBuildType = "release";
           mesonFlags = [ "--werror" ];
+
+          doInstallCheck = true;
+          nativeInstallCheckInputs = with pkgs; [
+            versionCheckHook
+          ];
+
+          meta.mainProgram = "example";
         };
       in
       rec {
