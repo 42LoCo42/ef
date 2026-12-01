@@ -356,16 +356,20 @@ ef_list_hdr(name): Access the header of the list.
 ef_list_get(name, i): Get the value of the i'th element of the list.
 You can also take the address of the result.
 
-ef_list_put(name, val): Add a value to the end of the list.
-Returns the address of the element just added.
+ef_list_put(name, val)
+ef_list_put_many(name, vals, count)
+Add one or multiple values to the end of the list.
+Returns the address of the element(s) just added.
 
 ef_list_pop(name): Pop the last element off the list.
 Returns the value of the element just popped.
 
-ef_list_ins(name, i, val): Insert a value into the list.
+ef_list_ins(name, i, val)
+ef_list_ins_many(name, i, vals, count)
+Insert one or multiple values into the list.
 Moves everything after position 'i' to the right.
 'i' can be equal to the list's length, the value is then appended.
-Returns the address of the element just inserted.
+Returns the address of the element(s) just inserted.
 
 ef_list_del(name, i): Delete an element from the list.
 Moves everything after position 'i' to the left.
@@ -441,11 +445,18 @@ size_t _ef_list_get(void* ptr, size_t i);
 
 #define ef_list_put(ptr, val) ef_loc( \
 	typeof(ptr) el = _ef_list_put(    \
-		(void**) &(ptr)               \
+		(void**) &(ptr), 1            \
 	);                                \
 	*el = (val); el;                  \
 )
-void* _ef_list_put(void** ptr);
+#define ef_list_put_many(ptr, src, len) ef_loc( \
+	typeof(ptr) dst = _ef_list_put(             \
+		(void**) &(ptr), (len)                  \
+	);                                          \
+	size_t ets = ef_list_ets(ptr);              \
+	memcpy(dst, (src), ets * (len));            \
+)
+void* _ef_list_put(void** ptr, size_t n);
 
 #define ef_list_pop(ptr) ef_loc(        \
 	*((typeof(ptr)) _ef_list_pop(ptr)); \
@@ -454,11 +465,18 @@ void* _ef_list_pop(void* ptr);
 
 #define ef_list_ins(ptr, i, val) ef_loc( \
 	typeof(ptr) el = _ef_list_ins(       \
-		(void**) &(ptr), (i)             \
+		(void**) &(ptr), 1, (i)          \
 	);                                   \
 	*el = (val); el;                     \
 )
-void* _ef_list_ins(void** ptr, size_t i);
+#define ef_list_ins_many(ptr, i, src, len) ef_loc( \
+	typeof(ptr) dst = _ef_list_ins(                \
+		(void**) &(ptr), (len), (i)                \
+	);                                             \
+	size_t ets = ef_list_ets(ptr);                 \
+	memcpy(dst, (src), ets * (len));               \
+)
+void* _ef_list_ins(void** ptr, size_t n, size_t i);
 
 #define ef_list_del(ptr, i) ef_loc(            \
 	*((typeof(ptr)) _ef_list_del((ptr), (i))); \
@@ -702,7 +720,7 @@ extern EF_Flag* ef_flags;
 			.ptr = &name,                                               \
 			.def = _def,                                                \
 		};                                                              \
-		*((EF_Flag*) _ef_list_put((void*) &ef_flags)) = flag;           \
+		*((EF_Flag*) _ef_list_put((void*) &ef_flags, 1)) = flag;        \
 	)
 EF_Flag _ef_flag_init(EF_Flag_Kind kind, char* desc, char sflg, ...);
 
@@ -1035,9 +1053,11 @@ size_t _ef_list_get(void* ptr, size_t i) {
 	return i;
 }
 
-void* _ef_list_put(void** ptr) {
+void* _ef_list_put(void** ptr, size_t n) {
 	size_t ets = ef_list_ets(*ptr);
-	size_t len = ef_list_len(*ptr)++;
+	size_t len = ef_list_len(*ptr);
+
+	ef_list_len(*ptr) += n;
 	_ef_list_grow(ptr, false);
 
 	return (u8*) *ptr + ets * len;
@@ -1051,15 +1071,16 @@ void* _ef_list_pop(void* ptr) {
 	return (u8*) ptr + ets * (len - 1);
 }
 
-void* _ef_list_ins(void** ptr, size_t i) {
+void* _ef_list_ins(void** ptr, size_t n, size_t i) {
 	size_t ets = ef_list_ets(*ptr);
-	size_t len = ef_list_len(*ptr)++;
-	_ef_list_bounds(i, len);
+	size_t len = ef_list_len(*ptr);
+	_ef_list_bounds(i, len + 1);
 
+	ef_list_len(*ptr) += n;
 	_ef_list_grow(ptr, false);
 
 	u8* src = (u8*) (*ptr) + ets * i;
-	u8* dst = src + ets;
+	u8* dst = src + ets * n;
 	memmove(dst, src, ets * (len - i));
 	return src;
 }
@@ -1168,7 +1189,7 @@ void* _ef_map_get(EF_Map* map, void* needle) {
 		map->max_slot_len = MAX(map->max_slot_len, len + 1);
 #endif
 
-		result = _ef_list_put(&slot);
+		result = _ef_list_put(&slot, 1);
 		memset(result, 0, map->ets);
 	}
 
@@ -1285,7 +1306,7 @@ EF_Flag _ef_flag_init(EF_Flag_Kind kind, char* desc, char sflg, ...) {
 		if(!lflg) break;
 		if(strlen(lflg) == 0) ef_diex("long flag name is empty");
 
-		if(asprintf(_ef_list_put((void*) &flag.lflgs), "--%s", lflg) < 0)
+		if(asprintf(_ef_list_put((void*) &flag.lflgs, 1), "--%s", lflg) < 0)
 			ef_die("failed to alloc long flag name");
 
 		hasName = true;
