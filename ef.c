@@ -90,6 +90,9 @@ to return either the first vararg or <default value>. */
 /** Zero-initialisation helper */
 void* ef_zalloc(size_t size);
 
+/** Return true if two strings are equal */
+bool ef_streq(const char* s1, const char* s2);
+
 /** Check if string has prefix */
 bool ef_hasprefix(const char* str, const char* pfx);
 
@@ -794,9 +797,9 @@ ef_init {
 	else if(strcasecmp(logLevelS, #x) == 0) { \
 		logLevel = EF_LL_##x;                 \
 	}
-		if(strcmp(logLevelS, "-1") == 0 ||
-		   strcmp(logLevelS, "false") == 0 ||
-		   strcmp(logLevelS, "no") == 0) {
+		if(ef_streq(logLevelS, "-1") ||
+		   ef_streq(logLevelS, "false") ||
+		   ef_streq(logLevelS, "no")) {
 			logLevel = EF_LL_Count;
 		}
 		EF_LOGLEVELS
@@ -843,7 +846,7 @@ ef_init {
 			for(char* str = ef_env("EF_BREAKPOINT_IGNORE", "strace");; str = NULL) {
 				const char* ignore = strtok(str, ",");
 				if(!ignore) break;
-				if(strcmp(line, ignore) == 0) goto end;
+				if(ef_streq(line, ignore)) goto end;
 			}
 
 			ef_in_debugger = true;
@@ -864,6 +867,10 @@ void* ef_zalloc(size_t size) {
 	void* ptr = malloc(size);
 	if(ptr) memset(ptr, 0, size);
 	return ptr;
+}
+
+bool ef_streq(const char* s1, const char* s2) {
+	return strcmp(s1, s2) == 0;
 }
 
 bool ef_hasprefix(const char* str, const char* pfx) {
@@ -1339,11 +1346,11 @@ static bool ef_flag_matches(EF_Flag flag, char* arg) {
 
 	ef_list_for(flag.lflgs) {
 		char* lflg = flag.lflgs[i];
-		if(strcmp(arg, lflg) == 0) return true;
+		if(ef_streq(arg, lflg)) return true;
 
 		if(flag.kind == EF_Flag_Bool) {
 			snprintf(buf, sizeof(buf), "--no-%s", &lflg[2]);
-			if(strcmp(arg, buf) == 0) return true;
+			if(ef_streq(arg, buf)) return true;
 		}
 	}
 
@@ -1370,7 +1377,7 @@ void _ef_flag_parse(EF_Flag* flags, int argc, char** argv) {
 
 	while(argc-- > 0) {
 		char* arg = (argv++)[0];
-		if(strcmp(arg, "--") == 0) break;
+		if(ef_streq(arg, "--")) break;
 
 		bool matched = false;
 		ef_list_for(flags) {
