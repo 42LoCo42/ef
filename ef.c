@@ -15,6 +15,7 @@ You can use it in your project in two different ways:
 
 Modules included in this version of ef:
 - Short numerics (int -> i32, …)
+- Various small helper macros & functions
 - Printf boolean support (format specifier '%B')
 - Environment variable helper (ef_env)
 - Logging system (ef_log, ef_<level>)
@@ -60,7 +61,7 @@ typedef double f64;
 
 ////////////////////////////////////////////////////////////////////////////////
 
-/** Some helper macros & functions */
+/** Various small helper macros & functions */
 
 #include <stddef.h>
 
@@ -94,7 +95,7 @@ void* ef_zalloc(size_t size);
 bool ef_streq(const char* s1, const char* s2);
 
 /** Check if string has prefix */
-bool ef_hasprefix(const char* str, const char* pfx);
+bool ef_strpfx(const char* str, const char* pfx);
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -873,7 +874,7 @@ bool ef_streq(const char* s1, const char* s2) {
 	return strcmp(s1, s2) == 0;
 }
 
-bool ef_hasprefix(const char* str, const char* pfx) {
+bool ef_strpfx(const char* str, const char* pfx) {
 	size_t plen = strlen(pfx);
 	return strlen(str) >= plen && memcmp(str, pfx, plen) == 0;
 }
@@ -1215,7 +1216,7 @@ void ef_flag_exec_Action(EF_Flag flag, char*, char**) {
 }
 
 void ef_flag_exec_Bool(EF_Flag flag, char* arg, char**) {
-	if(ef_hasprefix(arg, "--no-")) {
+	if(ef_strpfx(arg, "--no-")) {
 		*flag.Bool.ptr = false;
 	} else {
 		*flag.Bool.ptr = true;
@@ -1229,12 +1230,12 @@ static long ef_flag_exec_conv(char* arg, char** args, Conv conv) {
 	char* end = NULL;
 
 	int base = 10;
-	if(ef_hasprefix(str, "0b")) {
+	if(ef_strpfx(str, "0b")) {
 		base = 2;
-	} else if(ef_hasprefix(str, "0o")) {
+	} else if(ef_strpfx(str, "0o")) {
 		base = 8;
 		str += 2; // strtol does not support the 0o prefix
-	} else if(ef_hasprefix(str, "0x")) {
+	} else if(ef_strpfx(str, "0x")) {
 		base = 16;
 	}
 
@@ -1251,7 +1252,7 @@ void ef_flag_exec_Int(EF_Flag flag, char* arg, char** args) {
 }
 
 void ef_flag_exec_UInt(EF_Flag flag, char* arg, char** args) {
-	if(ef_hasprefix(args[0], "-")) ef_diex(
+	if(ef_strpfx(args[0], "-")) ef_diex(
 		"flag %s: expected unsigned value, but got '%s'",
 		arg, args[0]
 	);
