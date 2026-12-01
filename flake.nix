@@ -61,6 +61,7 @@
 
             clang-tools
             gdb
+            gf
             hyperfine
             just
             valgrind

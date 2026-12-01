@@ -358,7 +358,10 @@ call ef_list_grow; everything else can mess up the list!
 ef_list_hdr(name): Access the header of the list.
 
 ef_list_get(name, i): Get the value of the i'th element of the list.
-You can also take the address of the result.
+You can also take the address of the result or assign to it.
+
+ef_list_last(name): Get the value of the last element of the list.
+You can also take the address of the result or assign to it.
 
 ef_list_put(name, val)
 ef_list_put_many(name, vals, count)
@@ -446,6 +449,8 @@ void _ef_list_grow(void** ptr, bool zero);
 
 #define ef_list_get(ptr, i) ((ptr)[ef_loc(_ef_list_get((ptr), (i));)])
 size_t _ef_list_get(void* ptr, size_t i);
+
+#define ef_list_last(ptr) ((ptr)[ef_list_len(ptr) - 1])
 
 #define ef_list_put(ptr, val) ef_loc( \
 	typeof(ptr) el = _ef_list_put(    \
@@ -660,26 +665,69 @@ Support flag kinds are:
 If 'kind' is 'action', omit the default value: action flags can only be set.
 The action flags '--help' and '--version' are automatically generated.
 
+ef_flag_command(
+	name,
+	description (string),
+	flag name (string),
+	other flag statements...
+): Register a subcommand.
+The other flag statements will register their flags/commands in this subcommand
+while their variables are all available at the top level.
+Check whether to run a subcommand's logic by querying <name>.run.
+It is your responsibility to only use flag variables of a subcommand
+when it is run,  because their values are otherwise undefined.
+
 ef_flag_parse(): Run the flag parser.
 Call this function after defining all of your flags.
 It will crash on unknown flags and missing arguments,
 so don't worry about error checking.
 If parsing is successful, your values will now have been populated.
+This also updates argc and argv such that they refer to any additional args
+that have been passed after a '--'.
+
+Examples:
+	// Registers flags '-i' and '--int' that set 'ival'; its default value is 42
+	ef_flag_int(ival, 42, "Example integer", 'i', "int");
+	ef_info("ival = %ld", ival);
+
+	// Registers the subcommand 'foo' and in it, the action '--frobnicate'
+	ef_flag_command(
+		fooMode, "Turns on Foo Mode™", "foo",
+		ef_flag_action(frob, "Frobnicate the world!", 0, "frobnicate");
+	);
+
+	// Runs the flag parser and queries our previously defined flags
+	ef_flag_parse();
+	ef_info("ival = %ld", ival);
+	ef_info("in foo mode? %B", fooMode.run);
+	if(fooMode.run) ef_info("frobnicate? %B", frob);
 */
 
-#define EF_FLAG_KINDS       \
-	X(Action, bool, 0, "B") \
-	X(Bool, bool, 0, "B")   \
-	X(Int, i64, 1, "ld")    \
-	X(UInt, u64, 1, "lu")   \
-	X(Float, f64, 1, "f")   \
+#define EF_FLAG_KINDS_NORMAL \
+	X(Bool, bool, 0, "B")    \
+	X(Int, i64, 1, "ld")     \
+	X(UInt, u64, 1, "lu")    \
+	X(Float, f64, 1, "f")    \
 	X(String, char*, 1, "s")
 
+#define EF_FLAG_KINDS_SPECIAL \
+	X(Action, bool, 0, "B")   \
+	X(Command, EF_Flag_Command, 0, "")
+
+#define EF_FLAG_KINDS_ALL \
+	EF_FLAG_KINDS_NORMAL  \
+	EF_FLAG_KINDS_SPECIAL
+
 typedef enum {
-#define X(kind, type, args, _) EF_Flag_##kind,
-	EF_FLAG_KINDS
+#define X(kind, type, args, _) EF_Flag_Kind_##kind,
+	EF_FLAG_KINDS_ALL
 #undef X
 } EF_Flag_Kind;
+
+typedef struct {
+	bool            run;
+	struct EF_Flag* flags;
+} EF_Flag_Command;
 
 typedef struct EF_Flag {
 	EF_Flag_Kind kind;
@@ -689,7 +737,7 @@ typedef struct EF_Flag {
 	char** lflgs; // long flags (--example, ...)
 
 	size_t args;
-	void (*exec)(struct EF_Flag flag, char* arg, char** args);
+	void (*exec)(struct EF_Flag* flag, char* arg, char** args);
 
 	EF_Loc loc;
 
@@ -699,43 +747,55 @@ typedef struct EF_Flag {
 		type* ptr;             \
 		type  def;             \
 	} kind;
-		EF_FLAG_KINDS
+		EF_FLAG_KINDS_ALL
 #undef X
 	};
 } EF_Flag;
 
-#define ef_flag_action(name, ...) ef_flag_init(Action, bool, name, false, __VA_ARGS__)
-#define ef_flag_bool(...) ef_flag_init(Bool, bool, __VA_ARGS__)
-#define ef_flag_int(...) ef_flag_init(Int, i64, __VA_ARGS__)
-#define ef_flag_uint(...) ef_flag_init(UInt, u64, __VA_ARGS__)
-#define ef_flag_float(...) ef_flag_init(Float, f64, __VA_ARGS__)
-#define ef_flag_string(...) ef_flag_init(String, char*, __VA_ARGS__)
+extern EF_Flag** ef_flag_stack;
+#define ef_flags ef_list_last(ef_flag_stack)
+#define ef_flag_last ef_list_last(ef_flags)
 
-extern EF_Flag* ef_flags;
+extern int    ef_argc;
+extern char** ef_argv;
 
-#define ef_flag_init(kind, type, name, _def, desc, sflg, ...)           \
-	type name;                                                          \
-	ef_loc(                                                             \
-		EF_Flag flag = _ef_flag_init(                                   \
-			EF_Flag_##kind, desc, sflg, __VA_ARGS__ __VA_OPT__(, ) NULL \
-		);                                                              \
-		flag.loc  = ef_tmp_loc;                                         \
-		flag.kind = (typeof(flag.kind)) {                               \
-			.ptr = &name,                                               \
-			.def = _def,                                                \
-		};                                                              \
-		*((EF_Flag*) _ef_list_put((void*) &ef_flags, 1)) = flag;        \
+#define ef_flag_bool(...) ef_flag_init(ef_loc, Bool, bool, __VA_ARGS__)
+#define ef_flag_int(...) ef_flag_init(ef_loc, Int, i64, __VA_ARGS__)
+#define ef_flag_uint(...) ef_flag_init(ef_loc, UInt, u64, __VA_ARGS__)
+#define ef_flag_float(...) ef_flag_init(ef_loc, Float, f64, __VA_ARGS__)
+#define ef_flag_string(...) ef_flag_init(ef_loc, String, char*, __VA_ARGS__)
+#define ef_flag_action(name, ...) ef_flag_init(ef_loc, Action, bool, name, false, __VA_ARGS__)
+
+#define ef_flag_command(name, desc, cmd, ...)                                \
+	ef_flag_init(ef_loc, Command, EF_Flag_Command, name, {0}, desc, 0, cmd); \
+	ef_loc(ef_flag_init_command(&ef_flag_last.Command.def););                \
+	__VA_ARGS__                                                              \
+	_ef_list_pop(ef_flag_stack)
+void ef_flag_init_command(EF_Flag_Command* cmd);
+
+#define ef_flag_init(fn, kind, type, name, _def, desc, sflg, ...)            \
+	type name;                                                               \
+	fn(                                                                      \
+		EF_Flag flag = _ef_flag_init(                                        \
+			EF_Flag_Kind_##kind, desc, sflg, __VA_ARGS__ __VA_OPT__(, ) NULL \
+		);                                                                   \
+		flag.loc  = ef_tmp_loc;                                              \
+		flag.kind = (typeof(flag.kind)) {                                    \
+			.ptr = &name,                                                    \
+			.def = _def,                                                     \
+		};                                                                   \
+		*((EF_Flag*) _ef_list_put((void*) &ef_flags, 1)) = flag;             \
 	)
 EF_Flag _ef_flag_init(EF_Flag_Kind kind, char* desc, char sflg, ...);
 
-#define ef_flag_parse() ef_expr(                           \
-	ef_flag_action(help, "Show help", 0, "help");          \
-	ef_flag_action(version, "Show version", 0, "version"); \
-	ef_loc(_ef_flag_parse(ef_flags, argc, argv););         \
-	if(help) ef_flag_help(ef_flags);                       \
-	if(version) ef_flag_version();                         \
+#define ef_flag_parse() ef_loc(                                    \
+	ef_argc = argc;                                                \
+	ef_argv = argv;                                                \
+	if(argc-- < 1) ef_diex("program called with zero arguments!"); \
+	argv++;                                                        \
+	_ef_flag_parse(ef_flags, &argc, &argv);                        \
 )
-void _ef_flag_parse(EF_Flag* flags, int argc, char** argv);
+void _ef_flag_parse(EF_Flag* flags, int* argc, char*** argv);
 
 [[noreturn]] void ef_flag_help(EF_Flag* flags);
 [[noreturn]] void ef_flag_version(void);
@@ -1209,17 +1269,11 @@ void* _ef_map_get(EF_Map* map, void* needle) {
 
 #include <libgen.h>
 
-extern char* program_invocation_name;
-
-void ef_flag_exec_Action(EF_Flag flag, char*, char**) {
-	*flag.Action.ptr = true;
-}
-
-void ef_flag_exec_Bool(EF_Flag flag, char* arg, char**) {
+void ef_flag_exec_Bool(EF_Flag* flag, char* arg, char**) {
 	if(ef_strpfx(arg, "--no-")) {
-		*flag.Bool.ptr = false;
+		*flag->Bool.ptr = false;
 	} else {
-		*flag.Bool.ptr = true;
+		*flag->Bool.ptr = true;
 	}
 }
 
@@ -1247,52 +1301,86 @@ static long ef_flag_exec_conv(char* arg, char** args, Conv conv) {
 	return result;
 }
 
-void ef_flag_exec_Int(EF_Flag flag, char* arg, char** args) {
-	*flag.Int.ptr = ef_flag_exec_conv(arg, args, __extension__(Conv) strtol);
+void ef_flag_exec_Int(EF_Flag* flag, char* arg, char** args) {
+	*flag->Int.ptr = ef_flag_exec_conv(arg, args, __extension__(Conv) strtol);
 }
 
-void ef_flag_exec_UInt(EF_Flag flag, char* arg, char** args) {
+void ef_flag_exec_UInt(EF_Flag* flag, char* arg, char** args) {
 	if(ef_strpfx(args[0], "-")) ef_diex(
 		"flag %s: expected unsigned value, but got '%s'",
 		arg, args[0]
 	);
 
-	*flag.UInt.ptr = ef_flag_exec_conv(arg, args, __extension__(Conv) strtoul);
+	*flag->UInt.ptr = ef_flag_exec_conv(arg, args, __extension__(Conv) strtoul);
 }
 
-void ef_flag_exec_Float(EF_Flag flag, char* arg, char** args) {
+void ef_flag_exec_Float(EF_Flag* flag, char* arg, char** args) {
 	char* str = args[0];
 	char* end = NULL;
 
-	*flag.Float.ptr = strtod(str, &end);
+	*flag->Float.ptr = strtod(str, &end);
 	if(*str == 0 || *end != 0) ef_diex(
 		"flag %s: failed to parse '%s' as float",
 		arg, str
 	);
 }
 
-void ef_flag_exec_String(EF_Flag flag, char*, char** args) {
-	*flag.String.ptr = args[0];
+void ef_flag_exec_String(EF_Flag* flag, char*, char** args) {
+	*flag->String.ptr = args[0];
 }
 
-EF_Flag* ef_flags;
-
-ef_init {
-	ef_list_init(ef_flags);
+void ef_flag_exec_Action(EF_Flag* flag, char*, char**) {
+	*flag->Action.ptr = true;
 }
 
-ef_fini {
-	ef_list_for(ef_flags) {
-		char** lflgs = ef_flags[i].lflgs;
+void ef_flag_exec_Command(EF_Flag* flag, char*, char** args) {
+	flag->Command.ptr->run = true;
+
+	EF_Flag* flags = flag->Command.ptr->flags;
+
+	*(EF_Flag**) _ef_list_put((void*) &ef_flag_stack, 1) = flags;
+	_ef_flag_parse(flags, (int*) &flag->args, &args);
+	_ef_list_pop(ef_flag_stack);
+}
+
+EF_Flag** ef_flag_stack;
+
+static void ef_flags_free(EF_Flag* flags) {
+	ef_list_for(flags) {
+		EF_Flag flag = flags[i];
+
+		char** lflgs = flag.lflgs;
 		ef_list_for(lflgs) {
 			free(lflgs[i]);
 		}
 		ef_list_free(lflgs);
+
+		if(flag.kind == EF_Flag_Kind_Command) {
+			ef_flags_free(flag.Command.def.flags);
+		}
 	}
-	ef_list_free(ef_flags);
+	ef_list_free(flags);
 }
 
-static int ef_flag_longest_kind = 0;
+ef_init {
+	ef_list_init(ef_flag_stack);
+	ef_list_init(*ef_list_put(ef_flag_stack, 0));
+}
+
+ef_fini {
+	ef_flags_free(ef_flag_stack[0]);
+	ef_list_free(ef_flag_stack);
+}
+
+int    ef_argc;
+char** ef_argv;
+
+void ef_flag_init_command(EF_Flag_Command* cmd) {
+	ef_breakpoint();
+	EF_Flag** flags = _ef_list_put((void*) &ef_flag_stack, 1);
+	*flags          = _ef_list_new(sizeof(**flags), EF_LIST_INIT, false);
+	cmd->flags      = *flags;
+}
 
 EF_Flag _ef_flag_init(EF_Flag_Kind kind, char* desc, char sflg, ...) {
 	int asprintf(char** restrict strp, const char* restrict fmt, ...);
@@ -1314,7 +1402,12 @@ EF_Flag _ef_flag_init(EF_Flag_Kind kind, char* desc, char sflg, ...) {
 		if(!lflg) break;
 		if(strlen(lflg) == 0) ef_diex("long flag name is empty");
 
-		if(asprintf(_ef_list_put((void*) &flag.lflgs, 1), "--%s", lflg) < 0)
+		if(asprintf(
+			   _ef_list_put((void*) &flag.lflgs, 1),
+			   "%s%s",
+			   kind == EF_Flag_Kind_Command ? "" : "--",
+			   lflg
+		   ) < 0)
 			ef_die("failed to alloc long flag name");
 
 		hasName = true;
@@ -1324,16 +1417,19 @@ EF_Flag _ef_flag_init(EF_Flag_Kind kind, char* desc, char sflg, ...) {
 
 	switch(kind) {
 #define X(_kind, type, _args, _)          \
-	case EF_Flag_##_kind:                 \
+	case EF_Flag_Kind_##_kind:            \
 		flag.args = _args;                \
 		flag.exec = ef_flag_exec_##_kind; \
-		if(kind != EF_Flag_Action)        \
-			ef_flag_longest_kind = MAX(   \
-				ef_flag_longest_kind,     \
-				(int) strlen(#_kind)      \
-			);                            \
 		break;
-		EF_FLAG_KINDS
+		EF_FLAG_KINDS_NORMAL
+#undef X
+
+#define X(kind, type, _args, _)          \
+	case EF_Flag_Kind_##kind:            \
+		flag.args = _args;               \
+		flag.exec = ef_flag_exec_##kind; \
+		break;
+		EF_FLAG_KINDS_SPECIAL
 #undef X
 	}
 
@@ -1349,7 +1445,7 @@ static bool ef_flag_matches(EF_Flag flag, char* arg) {
 		char* lflg = flag.lflgs[i];
 		if(ef_streq(arg, lflg)) return true;
 
-		if(flag.kind == EF_Flag_Bool) {
+		if(flag.kind == EF_Flag_Kind_Bool) {
 			snprintf(buf, sizeof(buf), "--no-%s", &lflg[2]);
 			if(ef_streq(arg, buf)) return true;
 		}
@@ -1358,26 +1454,31 @@ static bool ef_flag_matches(EF_Flag flag, char* arg) {
 	return false;
 }
 
-void _ef_flag_parse(EF_Flag* flags, int argc, char** argv) {
-	EF_Loc loc = ef_tmp_loc;
+void _ef_flag_parse(EF_Flag* flags, int* argc, char*** argv) {
+	ef_flag_init(ef_expr, Action, bool, help, false, "Show help", 0, "help");
 
-	if(argc-- < 1) ef_diex("empty argument vector");
-	argv++; // skip program name
+	bool version = false;
+	if(ef_list_len(ef_flag_stack) == 1) {
+		ef_flag_init(ef_expr, Action, bool, x, false, "Show version", 0, "version");
+		ef_flag_last.Action.ptr = &version;
+	}
+
+	EF_Loc loc = ef_tmp_loc;
 
 	ef_list_for(flags) {
 		EF_Flag flag = flags[i];
 		switch(flag.kind) {
 #define X(kind, type, args, _)          \
-	case EF_Flag_##kind:                \
+	case EF_Flag_Kind_##kind:           \
 		*flag.kind.ptr = flag.kind.def; \
 		break;
-			EF_FLAG_KINDS
+			EF_FLAG_KINDS_ALL
 #undef X
 		}
 	}
 
-	while(argc-- > 0) {
-		char* arg = (argv++)[0];
+	while((*argc)-- > 0) {
+		char* arg = ((*argv)++)[0];
 		if(ef_streq(arg, "--")) break;
 
 		bool matched = false;
@@ -1389,12 +1490,23 @@ void _ef_flag_parse(EF_Flag* flags, int argc, char** argv) {
 				if((size_t) argc < flag.args)
 					ef_diex(
 						"flag %s: needs %zu argument%s, but only got %d",
-						arg, flag.args, flag.args > 1 ? "s" : "", argc
+						arg, flag.args, flag.args > 1 ? "s" : "", *argc
 					);
 
-				flag.exec(flag, arg, argv);
-				argc -= flag.args;
-				argv += flag.args;
+				if(flag.kind == EF_Flag_Kind_Command) {
+					flag.args = *argc;
+				}
+
+				flag.exec(&flag, arg, *argv);
+
+				if(flag.kind == EF_Flag_Kind_Command) {
+					*argv += *argc - flag.args;
+					*argc = flag.args;
+					return;
+				}
+
+				*argc -= flag.args;
+				*argv += flag.args;
 				matched = true;
 				break;
 			}
@@ -1404,91 +1516,153 @@ void _ef_flag_parse(EF_Flag* flags, int argc, char** argv) {
 
 		if(!matched) ef_diex("unknown argument '%s'", arg);
 	}
+
+	if(help) ef_flag_help(flags);
+	if(version) ef_flag_version();
 }
 
-static char* ef_flag_argstr(EF_Flag flag) {
+static char* ef_flag_argstr(EF_Flag flag, size_t pad) {
 	static char buf[1 << 10];
 	memset(buf, 0, sizeof(buf));
 
 	switch(flag.kind) {
-#define X(_kind, _type, _args, fmt)        \
-	case EF_Flag_##_kind:                  \
-		if(flag.kind != EF_Flag_Action)    \
-			snprintf(                      \
-				buf, sizeof(buf),          \
-				"(%-*sdefault: %" fmt ")", \
-				ef_flag_longest_kind + 2,  \
-				#_kind ", ",               \
-				flag._kind.def             \
-			);                             \
+#define X(_kind, _type, _args, fmt)    \
+	case EF_Flag_Kind_##_kind:         \
+		snprintf(                      \
+			buf, sizeof(buf),          \
+			"(%-*sdefault: %" fmt ")", \
+			(int) pad + 2,             \
+			#_kind ", ",               \
+			flag._kind.def             \
+		);                             \
 		break;
-		EF_FLAG_KINDS
+		EF_FLAG_KINDS_NORMAL
 #undef X
+	default:
 	}
 
 	return buf;
 }
 
 void ef_flag_help(EF_Flag* flags) {
-	printf(
-		"[1mUsage:[m %s [OPTION]...\n\n[1mOptions:[m\n",
-		program_invocation_name
-	);
+	bool anyCommand   = false;
+	bool anyOption    = false;
+	bool anyShortFlag = false;
 
-	bool   anyShortFlag = false;
-	size_t maxw[2]      = {0};
-#define MAXW(x) maxw[x] = MAX(maxw[x], width);
+	size_t maxCommand = 0;
+	size_t maxOption  = 0;
+	size_t maxKind    = 0;
+	size_t maxArgstr  = 0;
+#define MAXW(x) x = MAX(x, width);
 
 	ef_list_for(flags) {
-		EF_Flag flag  = flags[i];
-		size_t  width = 2 * ef_list_len(flag.lflgs) + 4;
+		EF_Flag flag = flags[i];
+#define X(_kind, _0, _1, _2) || flag.kind == EF_Flag_Kind_##_kind
+		if(0 EF_FLAG_KINDS_SPECIAL) continue;
+#undef X
 
-		if(flag.sflg) anyShortFlag = true;
-
-		ef_list_for(flag.lflgs) {
-			width += strlen(flag.lflgs[i]);
-			if(flag.kind == EF_Flag_Bool) width += 4;
+		size_t width = 0;
+		switch(flag.kind) {
+#define X(_kind, _0, _1, _2)    \
+	case EF_Flag_Kind_##_kind:  \
+		width = strlen(#_kind); \
+		break;
+			EF_FLAG_KINDS_NORMAL
+#undef X
+		default:
 		}
 
-		MAXW(0);
-
-		width = 1 + strlen(ef_flag_argstr(flag));
-		MAXW(1);
+		MAXW(maxKind);
 	}
 
-	if(!anyShortFlag) maxw[0] -= 4;
-
 	ef_list_for(flags) {
-		EF_Flag flag  = flags[i];
-		bool    comma = false;
-		size_t  width = 0;
+		EF_Flag flag = flags[i];
+		if(flag.kind == EF_Flag_Kind_Command) {
+			anyCommand = true;
 
-		width += printf("  [1m") - 4;
-		if(flag.sflg) {
-			width += printf("-%c", flag.sflg);
-			comma = true;
-		} else if(anyShortFlag) {
-			width += printf("    ");
-		}
+			size_t width = 2 + strlen(flag.lflgs[0]);
+			MAXW(maxCommand);
+		} else {
+			anyOption = true;
+			if(flag.sflg)
+				anyShortFlag = true;
 
-		ef_list_for(flag.lflgs) {
-			if(comma) width += printf(", ");
+			size_t width = 2 * ef_list_len(flag.lflgs) + 4;
 
-			if(flag.kind == EF_Flag_Bool) {
-				width += printf("--(no-)%s", &flag.lflgs[i][2]);
-			} else {
-				width += printf("%s", flag.lflgs[i]);
+			ef_list_for(flag.lflgs) {
+				width += strlen(flag.lflgs[i]);
+				if(flag.kind == EF_Flag_Kind_Bool) width += 4;
 			}
 
-			comma = true;
+			MAXW(maxOption);
+
+			width = 1 + strlen(ef_flag_argstr(flag, maxKind));
+			MAXW(maxArgstr);
 		}
+	}
 
-		printf("%*s", (int) (maxw[0] - width), "");
+	if(!anyShortFlag) maxOption -= 4;
 
-		width = printf("[m %s", ef_flag_argstr(flag)) - 3;
-		printf("%*s", (int) (maxw[1] - width), "");
+	printf("[1mUsage[m");
+	for(int i = 0; i < ef_argc - 1; i++)
+		printf(" %s", ef_argv[i]);
 
-		printf("    %s\n", flag.desc);
+	printf(
+		"%s%s\n",
+		anyCommand ? " [COMMAND]" : "",
+		anyOption ? " [OPTION]..." : ""
+	);
+
+	if(anyCommand) {
+		printf("\n[1mCommands:[m\n");
+		ef_list_for(flags) {
+			EF_Flag flag = flags[i];
+			if(flag.kind != EF_Flag_Kind_Command) continue;
+
+			size_t width = 0;
+
+			width += printf("  [1m%s[m", flag.lflgs[0]) - 7;
+			printf("%*s", (int) (maxCommand - width), "");
+			printf("    %s\n", flag.desc);
+		}
+	}
+
+	if(anyOption) {
+		printf("\n[1mOptions:[m\n");
+		ef_list_for(flags) {
+			EF_Flag flag = flags[i];
+			if(flag.kind == EF_Flag_Kind_Command) continue;
+
+			bool   comma = false;
+			size_t width = 0;
+
+			width += printf("  [1m") - 4;
+			if(flag.sflg) {
+				width += printf("-%c", flag.sflg);
+				comma = true;
+			} else if(anyShortFlag) {
+				width += printf("    ");
+			}
+
+			ef_list_for(flag.lflgs) {
+				if(comma) width += printf(", ");
+
+				if(flag.kind == EF_Flag_Kind_Bool) {
+					width += printf("--(no-)%s", &flag.lflgs[i][2]);
+				} else {
+					width += printf("%s", flag.lflgs[i]);
+				}
+
+				comma = true;
+			}
+
+			printf("%*s", (int) (maxOption - width), "");
+
+			width = printf("[m %s", ef_flag_argstr(flag, maxKind)) - 3;
+			printf("%*s", (int) (maxArgstr - width), "");
+
+			printf("    %s\n", flag.desc);
+		}
 	}
 
 	exit(0);
@@ -1497,7 +1671,7 @@ void ef_flag_help(EF_Flag* flags) {
 void ef_flag_version(void) {
 	printf(
 		"%s version %s\n",
-		basename(program_invocation_name),
+		basename(ef_argv[0]),
 		VERSION
 	);
 
