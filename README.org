@@ -23,7 +23,7 @@ For more information, see the [[file:LICENSE][license]].
 - Block defer (=ef_defer=, =ef_defer_if=)
 - Dynamic arrays (=ef_list_new=, …)
 - Hash maps (=ef_map_new=, …)
-- Flag parser (=ef_flag_<kind>=, =ef_flag_parse=)
+- Command line flag parser (=ef_flag_<kind>=, =ef_flag_parse=)
 
 ** Planned modules
 - multi arena allocator (=EF_Arena=)

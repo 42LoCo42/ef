@@ -25,6 +25,7 @@ Modules included in this version of ef:
 - Block defer (ef_defer)
 - Dynamic arrays (ef_list_new, …)
 - Hash maps (ef_map_new, …)
+- Command line flag parser (ef_flag_<kind>, ef_flag_parse)
 
 This software is released into the public domain.
 For more information, see the end of this file.
@@ -633,7 +634,7 @@ void* _ef_map_get(EF_Map* map, void* needle);
 
 ////////////////////////////////////////////////////////////////////////////////
 
-/** Flag parser
+/** Command line flag parser
 This is a command line flag parser that handles both short and long flags
 (one and two leading dashes respectively), sets default values
 and can print a fancy program help page as well as the version.
