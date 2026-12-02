@@ -1377,7 +1377,6 @@ int    ef_argc;
 char** ef_argv;
 
 void ef_flag_init_command(EF_Flag_Command* cmd) {
-	ef_breakpoint();
 	EF_Flag** flags = _ef_list_put((void*) &ef_flag_stack, 1);
 	*flags          = _ef_list_new(sizeof(**flags), EF_LIST_INIT, false);
 	cmd->flags      = *flags;
