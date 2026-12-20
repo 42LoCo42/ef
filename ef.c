@@ -258,6 +258,7 @@ to an invalid value, like NULL for pointers or -1 for file descriptors.
 
 Currently implemented:
 - ef_free: for heap allocations
+- ef_str_free: frees writable strings only and ignores literals
 - ef_list_free: for EF lists (allocated with ef_list_new)
 - ef_map_free: for EF maps (allocated with ef_map_new)
 - ef_close: for kernel file descriptors (int)
@@ -277,6 +278,10 @@ Examples:
 #define ef_free(val) _ef_free(&(val))
 #define ef_auto_free __attribute__((cleanup(_ef_free)))
 void _ef_free(void* val);
+
+#define ef_str_free(val) _ef_str_free(&(val))
+#define ef_auto_str_free __attribute__((cleanup(_ef_str_free)))
+void _ef_str_free(char** val);
 
 #define ef_list_free(val) _ef_list_free(&(val))
 #define ef_auto_list_free __attribute__((cleanup(_ef_list_free)))
@@ -1002,12 +1007,29 @@ static void printValidLogLevels(void) {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+#include <fcntl.h>
 #include <unistd.h>
+
+static int zerofile;
+
+ef_init {
+	if((zerofile = open("/dev/zero", O_RDONLY)) < 0)
+		ef_die("failed to open /dev/zero");
+}
 
 void _ef_free(void* _val) {
 	void** val = _val;
 	if(*val == NULL) return;
 	free(*val);
+	*val = 0;
+}
+
+void _ef_str_free(char** val) {
+	if(*val == NULL) return;
+
+	// if the kernel can write to the address, it's probably allocated
+	if(read(zerofile, *val, 1) == 1) free(*val);
+
 	*val = 0;
 }
 
