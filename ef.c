@@ -20,7 +20,7 @@ Modules included in this version of ef:
 - Environment variable helper (ef_env)
 - Logging system (ef_log, ef_<level>)
 - Log-and-abort (ef_die, ef_diex)
-- Conditional breakpoints (ef_breakpoint)
+- Conditional breakpoints & backtraces (ef_breakpoint)
 - Resource cleanup (ef_free, ef_auto_free, …)
 - Block defer (ef_defer)
 - Dynamic arrays (ef_list_new, …)
@@ -220,7 +220,7 @@ Examples:
 
 ////////////////////////////////////////////////////////////////////////////////
 
-/** Conditional breakpoints
+/** Conditional breakpoints & backtraces
 ef_breakpoint will emit a debug trap (interrupt 3 aka SIGTRAP)
 if and only if all of the following conditions hold:
 
@@ -232,6 +232,9 @@ if and only if all of the following conditions hold:
   which is a comma-separated list of command names according to
   proc_pid_comm(5). By default, strace is ignored.
 
+If the program is not being executed by a debugger,
+GDB will be used to print the backtrace of the current location.
+
 If the program is built in release mode, all calls to ef_breakpoint
 and its supporting logic will be a no-op (introduce no extra code).
 */
@@ -242,10 +245,15 @@ and its supporting logic will be a no-op (introduce no extra code).
 #define ef_breakpoint()
 #else
 extern bool ef_in_debugger;
-#define ef_breakpoint()                     \
-	do {                                    \
-		if(ef_in_debugger) __asm__("int3"); \
-	} while(0)
+
+#define ef_breakpoint() ef_loc(  \
+	if(ef_in_debugger) {         \
+		__asm__("int3");         \
+	} else {                     \
+		void ef_backtrace(void); \
+		ef_backtrace();          \
+	}                            \
+)
 #endif
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1004,6 +1012,45 @@ static void printValidLogLevels(void) {
 #undef X
 	fprintf(stderr, "Or specify -1, 'false' or 'no' to disable logging\n");
 }
+
+////////////////////////////////////////////////////////////////////////////////
+
+#include <sys/prctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#ifndef NDEBUG
+void ef_backtrace(void) {
+	if(prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY) < 0)
+		ef_die("failed to set PTRACER_ANY");
+
+	char pid_buf[32] = {0};
+	snprintf(pid_buf, sizeof(pid_buf), "--pid=%d", getpid());
+
+	pid_t pid = fork();
+	switch(pid) {
+	case -1:
+		ef_die("failed to fork");
+
+	case 0:
+		execlp(
+			"gdb", "gdb",
+			"--batch", "--nx",
+			"-ex=set style enabled",
+			"-ex=bt full",
+			pid_buf,
+			NULL
+		);
+		ef_die("failed to run gdb");
+
+	default:
+		waitpid(pid, NULL, 0);
+	}
+
+	// best-effort
+	prctl(PR_SET_PTRACER, 0);
+}
+#endif
 
 ////////////////////////////////////////////////////////////////////////////////
 

@@ -17,6 +17,7 @@ int main(int argc, char** argv) {
 	);
 
 	ef_flag_parse();
+	ef_breakpoint();
 
 	ef_info("bval %B", bval);
 	ef_info("ival %ld", ival);
