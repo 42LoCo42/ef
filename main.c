@@ -1,5 +1,13 @@
 #include "ef.c"
 
+void foo(void) {
+	ef_breakpoint();
+}
+
+void bar(void) {
+	foo();
+}
+
 int main(int argc, char** argv) {
 	ef_flag_bool(bval, false, "example bool flag", 'b', "bool");
 	ef_flag_int(ival, -42, "example int flag", 0, "int", "integer");
@@ -17,7 +25,7 @@ int main(int argc, char** argv) {
 	);
 
 	ef_flag_parse();
-	ef_breakpoint();
+	bar();
 
 	ef_info("bval %B", bval);
 	ef_info("ival %ld", ival);

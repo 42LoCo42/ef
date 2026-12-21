@@ -1033,11 +1033,20 @@ void ef_backtrace(void) {
 		ef_die("failed to fork");
 
 	case 0:
+		const char* efbt =
+			"python\n"
+			"frame = gdb.newest_frame()\n"
+			"count = 0\n"
+			"while frame is not None:\n"
+			"  count += 1\n"
+			"  frame = frame.older()\n"
+			"gdb.execute(f'bt full -{count - 2}')\n";
+
 		execlp(
 			"gdb", "gdb",
 			"--batch", "--nx",
 			"-ex=set style enabled",
-			"-ex=bt full",
+			"-ex", efbt,
 			pid_buf,
 			NULL
 		);
