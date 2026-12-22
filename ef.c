@@ -1063,15 +1063,7 @@ void ef_backtrace(void) {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-#include <fcntl.h>
 #include <unistd.h>
-
-static int zerofile;
-
-ef_init {
-	if((zerofile = open("/dev/zero", O_RDONLY)) < 0)
-		ef_die("failed to open /dev/zero");
-}
 
 void _ef_free(void* _val) {
 	void** val = _val;
@@ -1081,10 +1073,12 @@ void _ef_free(void* _val) {
 }
 
 void _ef_str_free(char** val) {
-	if(*val == NULL) return;
+	char* ptr = *val;
+	if(ptr == NULL) return;
 
-	// if the kernel can write to the address, it's probably allocated
-	if(read(zerofile, *val, 1) == 1) free(*val);
+	extern char end; // end of process image
+	char*       stk = __builtin_frame_address(0);
+	if(ptr > &end && ptr < stk) free(ptr);
 
 	*val = 0;
 }
