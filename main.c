@@ -1,14 +1,20 @@
 #include "ef.c"
 
-void foo(void) {
-	ef_breakpoint();
-}
-
-void bar(void) {
-	foo();
-}
+#include <unistd.h>
 
 int main(int argc, char** argv) {
+	char* cmds[] = {"false", "foo", "true"};
+
+	size_t async = 0;
+
+	for(size_t i = 0; i < ef_arrlen(cmds); i++) {
+		ef_cmd_new(cmd, cmds[i]);
+		ef_info("%B", ef_cmd_run(cmd, .async = &async));
+	}
+
+	ef_cmd_wait(async);
+	return 0;
+
 	ef_flag_bool(bval, false, "example bool flag", 'b', "bool");
 	ef_flag_int(ival, -42, "example int flag", 0, "int", "integer");
 	ef_flag_uint(uval, 1337, "example uint flag", 'u');
@@ -25,7 +31,6 @@ int main(int argc, char** argv) {
 	);
 
 	ef_flag_parse();
-	bar();
 
 	ef_info("bval %B", bval);
 	ef_info("ival %ld", ival);

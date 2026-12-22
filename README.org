@@ -24,6 +24,7 @@ For more information, see the [[file:LICENSE][license]].
 - Dynamic arrays (=ef_list_new=, …)
 - Hash maps (=ef_map_new=, …)
 - Command line flag parser (=ef_flag_<kind>=, =ef_flag_parse=)
+- Comand execution (=ef_cmd_run=, …)
 
 ** Planned modules
 - multi arena allocator (=EF_Arena=)

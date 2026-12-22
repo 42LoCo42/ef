@@ -26,6 +26,7 @@ Modules included in this version of ef:
 - Dynamic arrays (ef_list_new, …)
 - Hash maps (ef_map_new, …)
 - Command line flag parser (ef_flag_<kind>, ef_flag_parse)
+- Comand execution (ef_cmd_run, …)
 
 This software is released into the public domain.
 For more information, see the end of this file.
@@ -65,6 +66,9 @@ typedef double f64;
 /** Various small helper macros & functions */
 
 #include <stddef.h>
+
+/** Array length */
+#define ef_arrlen(x) (sizeof(x) / sizeof(*(x)))
 
 /** Macro symbol concatenation */
 #define ef_concat(a, b) ef_concat1(a, b)
@@ -298,6 +302,10 @@ void _ef_list_free(void* val);
 #define ef_map_free(val) _ef_map_free(&(val))
 #define ef_auto_map_free __attribute__((cleanup(_ef_map_free)))
 void _ef_map_free(void* val);
+
+#define ef_cmd_free(val) _ef_cmd_free(&(val))
+#define ef_auto_cmd_free __attribute__((cleanup(_ef_cmd_free)))
+void _ef_cmd_free(void* val);
 
 #define ef_close(val) _ef_close(&(val))
 #define ef_auto_close __attribute__((cleanup(_ef_close)))
@@ -816,6 +824,76 @@ void _ef_flag_parse(EF_Flag* flags, int* argc, char*** argv);
 
 ////////////////////////////////////////////////////////////////////////////////
 
+/** Command execution
+ef_cmd_new(name, cmd...): Create a new command in variable 'name'.
+It will be automatically freed when the current scope exits.
+The variadic arguments are the commandline with the first argument
+being equal to the binary to be executed (like the shell does it),
+but see the 'verbatim' argument to ef_cmd_run.
+There is no need to finish the arguments with NULL.
+
+ef_cmd_init(name, cmd...): Initialize the command in variable 'name'.
+Works exactly like ef_cmd_new except that you control the variable declaration.
+
+ef_cmd_args(name, args...): Append more arguments to the command in 'name'.
+Like in ef_cmd_new, there is no need to finish the arguments with NULL.
+
+ef_cmd_run(name, .async = &async, .verbatim = true): Run a command.
+This function accepts the optional keyword arguments 'async' and 'verbatim'.
+
+If 'async' points to a counter of type size_t,
+the command will run asynchronously and the counter will be incremented.
+Otherwise, ef_cmd_run waits for the command to exit.
+After dispatching a number of commmands on the same async counter,
+run ef_cmd_wait in order to wait for the commands to finish.
+
+If 'verbatim' is true, act like execve: the arguments given to ef_cmd_new
+should be the binary, *then* argv[0] and more.
+With this, you can run multicall binaries like busybox:
+ef_cmd_new(cmd, "busybox", "sleep", "1");
+ef_cmd_run(cmd, .verbatim = true);
+
+ef_cmd_wait(async): Await 'async' commands.
+If 'async' was given to ef_cmd_run as explained previously,
+this function will wait for as many commands to finish
+as have been started on this async group.
+*/
+
+#include <sys/wait.h>
+
+typedef struct {
+	char*  prog;
+	char** args;
+	int    status;
+} EF_Cmd;
+
+typedef struct {
+	bool    verbatim;
+	size_t* async;
+} EF_Cmd_Run_Args;
+
+#define ef_cmd_new(...) \
+	ef_auto_cmd_free EF_Cmd ef_cmd_init(__VA_ARGS__)
+
+#define ef_cmd_init(name, _prog, ...)              \
+	name = ef_loc(                                 \
+		EF_Cmd cmd = {.prog = _prog};              \
+		ef_list_init(cmd.args);                    \
+		__VA_OPT__(ef_cmd_args(cmd, __VA_ARGS__)); \
+		cmd;                                       \
+	)
+
+#define ef_cmd_args(cmd, ...) _ef_cmd_args(&(cmd), __VA_ARGS__, NULL)
+void _ef_cmd_args(EF_Cmd* cmd, ...);
+
+#define ef_cmd_run(cmd, ...) _ef_cmd_run(&(cmd), (EF_Cmd_Run_Args) {__VA_ARGS__})
+bool _ef_cmd_run(EF_Cmd* cmd, EF_Cmd_Run_Args args);
+
+#define ef_cmd_wait(async) _ef_cmd_wait(&(async))
+void _ef_cmd_wait(size_t* async);
+
+////////////////////////////////////////////////////////////////////////////////
+
 #if __INCLUDE_LEVEL__ == 0 || defined(EF_IMPLEMENTATION) ///////////////////////
 
 #include <linux/limits.h>
@@ -1050,6 +1128,7 @@ void ef_backtrace(void) {
 			pid_buf,
 			NULL
 		);
+
 		ef_die("failed to run gdb");
 
 	default:
@@ -1067,8 +1146,11 @@ void ef_backtrace(void) {
 
 void _ef_free(void* _val) {
 	void** val = _val;
-	if(*val == NULL) return;
-	free(*val);
+	void*  ptr = *val;
+	if(ptr == NULL) return;
+
+	free(ptr);
+
 	*val = 0;
 }
 
@@ -1085,23 +1167,40 @@ void _ef_str_free(char** val) {
 
 void _ef_list_free(void* _val) {
 	void** val = _val;
-	if(*val == NULL) return;
-	free(ef_list_hdr(*val));
+	void*  ptr = *val;
+	if(ptr == NULL) return;
+
+	free(ef_list_hdr(ptr));
+
 	*val = NULL;
 }
 
 void _ef_map_free(void* _val) {
 	EF_Map** val = _val;
-	if(*val == NULL) return;
+	EF_Map*  ptr = *val;
+	if(ptr == NULL) return;
 
-	ef_list_for((*val)->ptr) {
-		_ef_list_free(&(*val)->ptr[i]);
+	ef_list_for(ptr->ptr) {
+		ef_list_free(ptr->ptr[i]);
 	}
 
-	_ef_list_free(&(*val)->ptr);
+	ef_list_free(ptr->ptr);
+	free(ptr);
 
-	free(*val);
 	*val = 0;
+}
+
+void _ef_cmd_free(void* val) {
+	EF_Cmd* cmd = val;
+	if(cmd == NULL) return;
+
+	ef_str_free(cmd->prog);
+	ef_list_for(cmd->args) {
+		ef_str_free(cmd->args[i]);
+	}
+	ef_list_free(cmd->args);
+
+	memset(cmd, 0, sizeof(*cmd));
 }
 
 void _ef_close(int* val) {
@@ -1748,6 +1847,64 @@ void ef_flag_version(void) {
 	);
 
 	exit(0);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+void _ef_cmd_args(EF_Cmd* cmd, ...) {
+	va_list va;
+	va_start(va);
+
+	for(;;) {
+		char* arg = va_arg(va, char*);
+		if(arg == NULL) break;
+		ef_list_put(cmd->args, arg);
+	}
+
+	va_end(va);
+}
+
+bool _ef_cmd_run(EF_Cmd* cmd, EF_Cmd_Run_Args args) {
+	int pipe2(int pipefd[2], int flags);
+	int O_CLOEXEC = 0x80000;
+
+	if(!args.verbatim) ef_list_ins(cmd->args, 0, cmd->prog);
+	ef_list_put(cmd->args, NULL);
+
+	int fd[2] = {0};
+	if(pipe2(fd, O_CLOEXEC) < 0)
+		ef_die("failed to create pipe");
+
+	pid_t pid = fork();
+	if(pid < 0) ef_die("failed to fork");
+	if(pid == 0) {
+		close(fd[0]);
+		execvp(cmd->prog, cmd->args);
+		write(fd[1], "", 1);
+		exit(1);
+	}
+
+	close(fd[1]);
+	char buf;
+	int  n = read(fd[0], &buf, sizeof(buf));
+	if(n < 0) ef_die("failed to read from process %d's pipe", pid);
+	close(fd[0]);
+
+	if(args.async == NULL) {
+		if(waitpid(pid, &cmd->status, 0) < 0)
+			ef_die("failed to wait for process %d", pid);
+	} else {
+		(*args.async)++;
+	}
+
+	return n == 0;
+}
+
+void _ef_cmd_wait(size_t* async) {
+	for(size_t i = 0; i < *async; i++)
+		wait(NULL);
+
+	*async = 0;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
