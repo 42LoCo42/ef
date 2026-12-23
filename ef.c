@@ -77,8 +77,8 @@ typedef double f64;
 /** Helper for a single optional macro argument
 Call this as ef_pick##__VA_OPT__(1)(<default value>, __VA_ARGS__)
 to return either the first vararg or <default value>. */
-#define ef_pick(x, _) (x)
-#define ef_pick1(_, x) (x)
+#define ef_pick(x, _) x
+#define ef_pick1(_, x) x
 
 /** Block expression */
 #define ef_expr(...) __extension__({__VA_ARGS__})
@@ -87,11 +87,11 @@ to return either the first vararg or <default value>. */
 #define ef_init static void __attribute__((constructor)) ef_concat(ef_init, __LINE__)(void)
 #define ef_fini static void __attribute__((destructor)) ef_concat(ef_fini, __LINE__)(void)
 
-/** Zero-size dummy var that triggers a cleanup function */
-#define ef_cleanup(f)                    \
-	__extension__                        \
-		__attribute__((cleanup(f))) char \
-		ef_concat(_ef_cleanup, __LINE__)[0]
+/** Dummy var that triggers a cleanup function */
+#define ef_cleanup(f, ...)                    \
+	__attribute__((cleanup(f)))               \
+	ef_pick##__VA_OPT__(1)(bool, __VA_ARGS__) \
+		ef_concat(_ef_cleanup, __LINE__)
 
 /** Zero-initialisation helper */
 void* ef_zalloc(size_t size);
@@ -149,14 +149,23 @@ typedef struct {
 	const char* func;
 } EF_Loc;
 
-extern EF_Loc ef_tmp_loc;
+extern __thread EF_Loc ef_tmp_loc;
 
-void ef_tmp_loc_reset(void*);
+void ef_tmp_loc_reset(bool* ok);
 
-#define ef_loc(...) ef_expr(                              \
-	ef_tmp_loc = (EF_Loc) {__FILE__, __LINE__, __func__}; \
-	ef_cleanup(ef_tmp_loc_reset);                         \
-	__VA_ARGS__                                           \
+#define ef_loc(...) ef_expr(              \
+	ef_cleanup(ef_tmp_loc_reset) =        \
+		ef_tmp_loc.file == NULL           \
+			? (                           \
+				  ef_tmp_loc = (EF_Loc) { \
+					  .file = __FILE__,   \
+					  .line = __LINE__,   \
+					  .func = __func__,   \
+				  },                      \
+				  true                    \
+			  )                           \
+			: false;                      \
+	__VA_ARGS__                           \
 )
 
 #define EF_LOGLEVELS \
@@ -306,6 +315,10 @@ void _ef_map_free(void* val);
 #define ef_cmd_free(val) _ef_cmd_free(&(val))
 #define ef_auto_cmd_free __attribute__((cleanup(_ef_cmd_free)))
 void _ef_cmd_free(void* val);
+
+#define ef_cmd_async_free(val) _ef_cmd_async_free(&(val))
+#define ef_auto_cmd_async_free __attribute__((cleanup(_ef_cmd_async_free)))
+void _ef_cmd_async_free(void* val);
 
 #define ef_close(val) _ef_close(&(val))
 #define ef_auto_close __attribute__((cleanup(_ef_close)))
@@ -854,27 +867,52 @@ Works exactly like ef_cmd_new except that you control the variable declaration.
 ef_cmd_args(name, args...): Append more arguments to the command in 'name'.
 Like in ef_cmd_new, there is no need to finish the arguments with NULL.
 
-ef_cmd_run(name, .async = &async, .verbatim = true): Run a command.
-This function accepts the optional keyword arguments 'async' and 'verbatim'.
+ef_cmd_run(name, ...): Run a command.
+This function accepts optional keyword arguments:
+	ef_cmd_async_new(async); ef_cmd_run(name, .async = &async);
+	Run the command asynchronously.
+	Instead of waiting for the command to finish, add it to the async group.
+	After dispatching a number of commands on the same group,
+	run ef_cmd_wait(async) to wait for them all to finish.
+	The async group can then be reused.
 
-If 'async' points to a counter of type size_t,
-the command will run asynchronously and the counter will be incremented.
-Otherwise, ef_cmd_run waits for the command to exit.
-After dispatching a number of commmands on the same async counter,
-run ef_cmd_wait in order to wait for the commands to finish.
+	ef_cmd_run(name, .verbatim = true): Act like execve.
+	In this mode, the second argument given to ef_cmd_new will become argv[0],
+	enabling you to run multicall binaries like busybox:
+	ef_cmd_new(cmd, "busybox", "sleep", "1");
+	ef_cmd_run(cmd, .verbatim = true); // runs busybox with argv ["sleep", "1"]
 
-If 'verbatim' is true, act like execve: the arguments given to ef_cmd_new
-should be the binary, *then* argv[0] and more.
-With this, you can run multicall binaries like busybox:
-ef_cmd_new(cmd, "busybox", "sleep", "1");
-ef_cmd_run(cmd, .verbatim = true);
+	ef_cmd_run(name, ef_cmd_io(statements...)): Set up command IO.
+	Explanation of the various IO statements follows.
 
-ef_cmd_wait(async): Await 'async' commands.
+	ef_cmd_io_pipe_recv(pvar, cvar)
+	ef_cmd_io_pipe_send(pvar, cvar)
+	Set up a pipe between parent and child process,
+	storing the pipe descriptors in 'pvar' and 'cvar'.
+	'Recv' stores the read end in 'pvar' and the write end in 'cvar'.
+	'Send' stores the write end in 'pvar' and the read end in 'cvar'.
+	Both 'pvar' and 'cvar' can be variable names or declarations,
+	the latter of which exist only in the surrounding 'ef_cmd_io' block.
+
+	ef_cmd_io_data_send(buf, len, cvar)
+	ef_cmd_io_data_recv(buf, cvar)
+	Set up a data transfer pipe between parent and child process,
+	storing the child's pipe descriptor in 'cvar'.
+	For send: 'buf' should point to 'len' bytes of data.
+	If 'len' is 0, 'buf' is assumed to be null-terminated.
+	For recv: 'buf' should have been created using 'ef_list_new(char, buf)'.
+
+	ef_cmd_io_dup2(src, tgt, move): Duplicate a file descriptor in the child.
+	This duplicates 'src' onto 'tgt', making the latter refer to the same object
+	as specified by the former. If 'move' is true, also close 'src' afterwards.
+
+ef_cmd_wait(async): Await commands dispatched on this async group.
 If 'async' was given to ef_cmd_run as explained previously,
 this function will wait for as many commands to finish
 as have been started on this async group.
 */
 
+#include <pthread.h>
 #include <sys/wait.h>
 
 typedef struct {
@@ -884,12 +922,49 @@ typedef struct {
 } EF_Cmd;
 
 typedef struct {
-	bool    verbatim;
-	size_t* async;
+	pid_t*     procs;
+	pthread_t* threads;
+} EF_Cmd_Async;
+
+#define ef_cmd_async_new(name) \
+	ef_auto_cmd_async_free EF_Cmd_Async ef_cmd_async_init(name)
+#define ef_cmd_async_init(name) name = _ef_cmd_async_new()
+EF_Cmd_Async _ef_cmd_async_new(void);
+
+typedef enum {
+	EF_CMD_IO_PIPE,
+	EF_CMD_IO_DATA,
+	EF_CMD_IO_DUP2,
+} EF_Cmd_IO_Kind;
+
+typedef struct {
+	EF_Cmd_IO_Kind kind;
+
+	union {
+		struct {
+			int parent;
+			int child;
+		} pipe;
+
+		struct {
+			pthread_t thread;
+		} data;
+
+		struct {
+			int  src;
+			int  tgt;
+			bool move;
+		} dup2;
+	};
+} EF_Cmd_IO;
+
+typedef struct {
+	bool          verbatim;
+	EF_Cmd_Async* async;
+	EF_Cmd_IO*    io;
 } EF_Cmd_Run_Args;
 
-#define ef_cmd_new(...) \
-	ef_auto_cmd_free EF_Cmd ef_cmd_init(__VA_ARGS__)
+#define ef_cmd_new(...) ef_auto_cmd_free EF_Cmd ef_cmd_init(__VA_ARGS__)
 
 #define ef_cmd_init(name, _prog, ...)              \
 	name = ef_loc(                                 \
@@ -902,11 +977,93 @@ typedef struct {
 #define ef_cmd_args(cmd, ...) _ef_cmd_args(&(cmd), __VA_ARGS__, NULL)
 void _ef_cmd_args(EF_Cmd* cmd, ...);
 
-#define ef_cmd_run(cmd, ...) _ef_cmd_run(&(cmd), (EF_Cmd_Run_Args) {__VA_ARGS__})
+#define ef_cmd_io(...)              \
+	.io = ef_expr(                  \
+		ef_list_new(EF_Cmd_IO, io); \
+		__VA_ARGS__;                \
+		io;                         \
+	)
+
+#define ef_cmd_io_put(_kind, ...)      \
+	(void) ef_list_put(                \
+		io,                            \
+		((EF_Cmd_IO) {                 \
+			.kind = EF_CMD_IO_##_kind, \
+			__VA_ARGS__                \
+		})                             \
+	)
+
+#define ef_cmd_io_pipe(...) ef_cmd_io_pipe1( \
+	ef_concat(_pfd, __LINE__),               \
+	__VA_ARGS__                              \
+)
+
+#define ef_cmd_io_pipe1(fd, pnum, cnum, pvar, cvar)   \
+	int fd[2] = {0};                                  \
+	if(pipe(fd) < 0) ef_die("failed to create pipe"); \
+	pvar = fd[pnum];                                  \
+	cvar = fd[cnum];                                  \
+	ef_cmd_io_put(                                    \
+		PIPE,                                         \
+		.pipe.parent = fd[pnum],                      \
+		.pipe.child  = fd[cnum]                       \
+	);
+
+#define ef_cmd_io_pipe_recv(pvar, cvar) ef_cmd_io_pipe(0, 1, pvar, cvar)
+#define ef_cmd_io_pipe_send(pvar, cvar) ef_cmd_io_pipe(1, 0, pvar, cvar)
+
+typedef struct {
+	union {
+		struct {
+			char*  buf;
+			size_t len;
+		} send;
+
+		struct {
+			char** buf;
+		} recv;
+	};
+
+	int fd;
+} EF_Cmd_IO_Data_Arg;
+
+#define ef_cmd_io_data(...) ef_cmd_io_data1( \
+	ef_concat(_dfd, __LINE__),               \
+	ef_concat(_trd, __LINE__),               \
+	ef_concat(_arg, __LINE__),               \
+	__VA_ARGS__                              \
+)
+
+#define ef_cmd_io_data1(_dfd, _trd, _arg, dir, cvar, ...)            \
+	int _dfd = -1;                                                   \
+	ef_cmd_io_pipe_##dir(_dfd, cvar);                                \
+	pthread_t          _trd = {0};                                   \
+	EF_Cmd_IO_Data_Arg _arg = {.fd = _dfd, __VA_ARGS__};             \
+	pthread_create(&_trd, NULL, ef_cmd_io_data_##dir##_func, &_arg); \
+	ef_cmd_io_put(DATA, .data.thread = _trd)
+
+#define ef_cmd_io_data_send(_buf, _len, cvar) \
+	ef_cmd_io_data(send, cvar, .send.buf = _buf, .send.len = _len)
+#define ef_cmd_io_data_recv(_buf, cvar) \
+	ef_cmd_io_data(recv, cvar, .recv.buf = &(_buf))
+
+#define ef_cmd_io_dup2(_src, _tgt, _move) ef_cmd_io_put( \
+	DUP2,                                                \
+	.dup2.src  = _src,                                   \
+	.dup2.tgt  = _tgt,                                   \
+	.dup2.move = _move,                                  \
+)
+
+void* ef_cmd_io_data_recv_func(void* _arg);
+void* ef_cmd_io_data_send_func(void* _arg);
+
+#define ef_cmd_run(cmd, ...) ef_loc(                      \
+	_ef_cmd_run(&(cmd), (EF_Cmd_Run_Args) {__VA_ARGS__}); \
+)
 bool _ef_cmd_run(EF_Cmd* cmd, EF_Cmd_Run_Args args);
 
 #define ef_cmd_wait(async) _ef_cmd_wait(&(async))
-void _ef_cmd_wait(size_t* async);
+void _ef_cmd_wait(EF_Cmd_Async* async);
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -1059,10 +1216,10 @@ char* _ef_env(const char* name, char* val) {
 #include <stdarg.h>
 #include <time.h>
 
-EF_Loc ef_tmp_loc;
+__thread EF_Loc ef_tmp_loc;
 
-void ef_tmp_loc_reset(void*) {
-	ef_tmp_loc = (EF_Loc) {0};
+void ef_tmp_loc_reset(bool* ok) {
+	if(*ok) ef_tmp_loc = (EF_Loc) {0};
 }
 
 void _ef_log(EF_LogLevel level, EF_Loc loc, const char* fmt, ...) {
@@ -1217,6 +1374,16 @@ void _ef_cmd_free(void* val) {
 	ef_list_free(cmd->args);
 
 	memset(cmd, 0, sizeof(*cmd));
+}
+
+void _ef_cmd_async_free(void* val) {
+	EF_Cmd_Async* async = val;
+	if(async == NULL) return;
+
+	ef_list_free(async->procs);
+	ef_list_free(async->threads);
+
+	memset(async, 0, sizeof(*async));
 }
 
 void _ef_close(int* val) {
@@ -1403,8 +1570,7 @@ size_t _ef_map_max_slot_len(EF_Map* map) {
 }
 #endif
 
-EF_Map*
-_ef_map_new(size_t ets, EF_Key (*key)(void*), size_t slots) {
+EF_Map* _ef_map_new(size_t ets, EF_Key (*key)(void*), size_t slots) {
 	EF_Map* map = calloc(1, sizeof(*map));
 	if(!map) ef_die("failed to allocate map");
 
@@ -1891,6 +2057,15 @@ void ef_flag_version(void) {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+#include <fcntl.h>
+
+EF_Cmd_Async _ef_cmd_async_new(void) {
+	EF_Cmd_Async result = {0};
+	ef_list_init(result.procs);
+	ef_list_init(result.threads);
+	return result;
+}
+
 void _ef_cmd_args(EF_Cmd* cmd, ...) {
 	va_list va;
 	va_start(va);
@@ -1904,25 +2079,108 @@ void _ef_cmd_args(EF_Cmd* cmd, ...) {
 	va_end(va);
 }
 
+void* ef_cmd_io_data_recv_func(void* _arg) {
+	int f_setpipe_sz = 0x407;
+	int f_getpipe_sz = 0x408;
+
+	EF_Cmd_IO_Data_Arg arg = *(EF_Cmd_IO_Data_Arg*) _arg;
+
+	// best-effort
+	fcntl(arg.fd, f_setpipe_sz, 1 << 20);
+
+	size_t pipe_cap = fcntl(arg.fd, f_getpipe_sz);
+	if(pipe_cap < 0) ef_die("failed to get pipe capacity");
+	char buf[pipe_cap];
+
+	for(;;) {
+		ssize_t n = read(arg.fd, buf, sizeof(buf));
+		if(n < 0) ef_die("failed to read data");
+		if(n == 0) break;
+		ef_list_put_many(*arg.recv.buf, buf, n);
+	}
+
+	close(arg.fd);
+	return NULL;
+}
+
+void* ef_cmd_io_data_send_func(void* _arg) {
+	EF_Cmd_IO_Data_Arg arg = *(EF_Cmd_IO_Data_Arg*) _arg;
+	if(arg.send.len == 0) arg.send.len = strlen(arg.send.buf);
+
+	for(size_t len = 0; len < arg.send.len;) {
+		ssize_t n = write(arg.fd, &arg.send.buf[len], arg.send.len - len);
+		if(n < 0) ef_die("failed to write data");
+		if(n == 0) break;
+		len += n;
+	}
+
+	close(arg.fd);
+	return NULL;
+}
+
 bool _ef_cmd_run(EF_Cmd* cmd, EF_Cmd_Run_Args args) {
 	int pipe2(int pipefd[2], int flags);
-	int O_CLOEXEC = 0x80000;
+	int o_cloexec = 0x80000;
 
 	if(!args.verbatim) ef_list_ins(cmd->args, 0, cmd->prog);
 	ef_list_put(cmd->args, NULL);
 
+	bool await = args.async == NULL;
+	if(await) {
+		EF_Cmd_Async async = _ef_cmd_async_new();
+		args.async         = &async;
+	}
+
 	int fd[2] = {0};
-	if(pipe2(fd, O_CLOEXEC) < 0)
-		ef_die("failed to create pipe");
+	if(pipe2(fd, o_cloexec) < 0) ef_die("failed to create pipe");
 
 	pid_t pid = fork();
 	if(pid < 0) ef_die("failed to fork");
 	if(pid == 0) {
+		ef_list_for(args.io) {
+			EF_Cmd_IO io = args.io[i];
+			switch(io.kind) {
+			case EF_CMD_IO_PIPE:
+				close(io.pipe.parent);
+				break;
+
+			case EF_CMD_IO_DATA:
+				break;
+
+			case EF_CMD_IO_DUP2:
+				if(dup2(io.dup2.src, io.dup2.tgt) < 0)
+					ef_die(
+						"failed to dup2 %d -> %d",
+						io.dup2.src,
+						io.dup2.tgt
+					);
+				if(io.dup2.move) close(io.dup2.src);
+				break;
+			}
+		}
+
 		close(fd[0]);
 		execvp(cmd->prog, cmd->args);
 		write(fd[1], "", 1);
-		exit(1);
+		exit(255);
 	}
+
+	ef_list_for(args.io) {
+		EF_Cmd_IO io = args.io[i];
+		switch(io.kind) {
+		case EF_CMD_IO_PIPE:
+			close(io.pipe.child);
+			break;
+
+		case EF_CMD_IO_DATA:
+			ef_list_put(args.async->threads, io.data.thread);
+			break;
+
+		case EF_CMD_IO_DUP2:
+			break;
+		}
+	}
+	ef_list_free(args.io);
 
 	close(fd[1]);
 	char buf;
@@ -1930,21 +2188,25 @@ bool _ef_cmd_run(EF_Cmd* cmd, EF_Cmd_Run_Args args) {
 	if(n < 0) ef_die("failed to read from process %d's pipe", pid);
 	close(fd[0]);
 
-	if(args.async == NULL) {
-		if(waitpid(pid, &cmd->status, 0) < 0)
-			ef_die("failed to wait for process %d", pid);
-	} else {
-		(*args.async)++;
+	ef_list_put(args.async->procs, pid);
+
+	if(await) {
+		_ef_cmd_wait(args.async);
+		_ef_cmd_async_free(args.async);
 	}
 
 	return n == 0;
 }
 
-void _ef_cmd_wait(size_t* async) {
-	for(size_t i = 0; i < *async; i++)
-		wait(NULL);
+void _ef_cmd_wait(EF_Cmd_Async* async) {
+	ef_list_for(async->procs)
+		waitpid(async->procs[i], NULL, 0);
 
-	*async = 0;
+	ef_list_for(async->threads)
+		pthread_join(async->threads[i], NULL);
+
+	ef_list_len(async->procs)   = 0;
+	ef_list_len(async->threads) = 0;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

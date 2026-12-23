@@ -1,18 +1,58 @@
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <pthread.h>
+
 #include "ef.c"
 
-#include <unistd.h>
-
 int main(int argc, char** argv) {
-	char* cmds[] = {"false", "foo", "true"};
+	char buf[] = {
+#embed "flake.nix"
+		, 0
+	};
 
-	size_t async = 0;
+	int pfd = -1;
 
-	for(size_t i = 0; i < ef_arrlen(cmds); i++) {
-		ef_cmd_new(cmd, cmds[i]);
-		ef_info("%B", ef_cmd_run(cmd, .async = &async));
-	}
+	ef_auto_list_free ef_list_new(char, str);
+
+	ef_cmd_async_new(async);
+
+	ef_cmd_new(rev, "rev");
+	ef_cmd_run(
+		rev,
+		/* .async = &async, */
+		ef_cmd_io(
+			ef_cmd_io_data_send(buf, 0, int tmp);
+			ef_cmd_io_dup2(tmp, STDIN_FILENO, true);
+
+			ef_cmd_io_pipe_recv(pfd, tmp);
+			ef_cmd_io_dup2(tmp, STDOUT_FILENO, true);
+		),
+	);
+
+	ef_cmd_new(sha, "sha256sum");
+	ef_cmd_run(
+		sha,
+		/* .async = &async, */
+		ef_cmd_io(
+			ef_cmd_io_dup2(pfd, STDIN_FILENO, true);
+
+			ef_cmd_io_data_recv(str, int tmp);
+			ef_cmd_io_dup2(tmp, STDOUT_FILENO, true);
+		)
+	);
 
 	ef_cmd_wait(async);
+	if(ef_list_len(str) > 0) {
+		printf("%.*s", (int) ef_list_len(str), str);
+	} else {
+		ef_diex("no data!");
+	}
+
+	/* for(size_t i = 0; i <= 2; i++) { */
+	/* 	char delay[16]; */
+	/* 	snprintf(delay, sizeof(delay), ) */
+	/* } */
+
 	return 0;
 
 	ef_flag_bool(bval, false, "example bool flag", 'b', "bool");
