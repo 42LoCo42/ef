@@ -30,6 +30,8 @@ int main(int argc, char** argv) {
 		);
 	);
 
+	ef_flag_rest("FILE");
+
 	ef_flag_parse();
 
 	ef_info("bval %B", bval);
@@ -45,7 +47,7 @@ int main(int argc, char** argv) {
 		ef_info("subi %ld", subi);
 	}
 
-	for(int i = 0; i < argc; i++) {
-		ef_info("arg[%d] = [%s]", i, argv[i]);
+	ef_list_for(ef_flag_rest_list) {
+		ef_info("rest[%zu] = [%s]", i, ef_flag_rest_list[i]);
 	}
 }

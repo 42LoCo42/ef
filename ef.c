@@ -699,6 +699,14 @@ Check whether to run a subcommand's logic by querying <name>.run.
 It is your responsibility to only use flag variables of a subcommand
 when it is run,  because their values are otherwise undefined.
 
+ef_flag_rest(name): Enable the rest list.
+Any arguments not starting with a '-' will be collected into it
+(this includes arguments after the flag terminator '--',
+which are otherwise ignored). The list is called 'ef_flag_rest_list'
+and can be used with ef_list functions.
+'name' will be the indicator for the rest array in '--help' output:
+A name of "FILE" will render as "[FILE]..." in the usage.
+
 ef_flag_parse(): Run the flag parser.
 Call this function after defining all of your flags.
 It will crash on unknown flags and missing arguments,
@@ -777,6 +785,14 @@ typedef struct EF_Flag {
 extern EF_Flag** ef_flag_stack;
 #define ef_flags ef_list_last(ef_flag_stack)
 #define ef_flag_last ef_list_last(ef_flags)
+
+extern char*  ef_flag_rest_name;
+extern char** ef_flag_rest_list;
+
+#define ef_flag_rest(name) ef_loc(   \
+	ef_flag_rest_name = name;        \
+	ef_list_init(ef_flag_rest_list); \
+)
 
 extern int    ef_argc;
 extern char** ef_argv;
@@ -1544,6 +1560,13 @@ ef_fini {
 	ef_list_free(ef_flag_stack);
 }
 
+char*  ef_flag_rest_name;
+char** ef_flag_rest_list;
+
+ef_fini {
+	ef_list_free(ef_flag_rest_list);
+}
+
 int    ef_argc;
 char** ef_argv;
 
@@ -1650,7 +1673,12 @@ void _ef_flag_parse(EF_Flag* flags, int* argc, char*** argv) {
 
 	while((*argc)-- > 0) {
 		char* arg = ((*argv)++)[0];
-		if(ef_streq(arg, "--")) break;
+		if(ef_streq(arg, "--")) {
+			if(ef_flag_rest_list != NULL)
+				ef_list_put_many(ef_flag_rest_list, *argv, *argc);
+
+			break;
+		}
 
 		bool matched = false;
 		ef_list_for(flags) {
@@ -1685,7 +1713,13 @@ void _ef_flag_parse(EF_Flag* flags, int* argc, char*** argv) {
 
 		ef_tmp_loc = loc;
 
-		if(!matched) ef_diex("unknown argument '%s'", arg);
+		if(!matched) {
+			if(arg[0] != '-' && ef_flag_rest_list != NULL) {
+				ef_list_put(ef_flag_rest_list, arg);
+			} else {
+				ef_diex("unknown argument '%s'", arg);
+			}
+		}
 	}
 
 	if(help) ef_flag_help(flags);
@@ -1779,10 +1813,16 @@ void ef_flag_help(EF_Flag* flags) {
 		printf(" %s", ef_argv[i]);
 
 	printf(
-		"%s%s\n",
+		"%s%s",
 		anyCommand ? " [COMMAND]" : "",
 		anyOption ? " [OPTION]..." : ""
 	);
+
+	if(ef_flag_rest_name) {
+		printf(" [%s]...", ef_flag_rest_name);
+	}
+
+	puts("");
 
 	if(anyCommand) {
 		printf("\n[1mCommands:[m\n");
